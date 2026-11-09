@@ -45,9 +45,20 @@
     <string name="capture_auth_cancel">未授权，反馈将不带截图</string>
     <string name="btn_check_update">检查更新（云端）</string>
     <string name="btn_quick_report">一键截图上报缺陷</string>
-    <string name="quick_report_started">正在截图并上报…（完成后会提示结果）</string>
+    <string name="quick_report_started">正在截图，完成后请填写问题描述</string>
     <string name="quick_report_busy">操作太频繁，请稍后再试</string>
     <string name="quick_report_no_service">请先开启无障碍服务</string>
+
+    <!-- 反馈描述输入页（对话框）：快捷短语 + 自由输入 -->
+    <string name="feedback_input_title">反馈已截图，请补充问题描述</string>
+    <string name="feedback_input_hint">点击下方短语可直接填入，可组合；留空提交同样可以</string>
+    <string name="feedback_chip_no_skip">广告没跳过</string>
+    <string name="feedback_chip_wrong_swipe">跳错了页面</string>
+    <string name="feedback_chip_acc_swipe">误翻页了</string>
+    <string name="feedback_chip_stuck">卡住不动</string>
+    <string name="feedback_input_edit_hint">可再打字补充（可留空）</string>
+    <string name="feedback_input_submit">提交反馈</string>
+    <string name="feedback_input_cancel">取消</string>
 
     <!-- 反馈提交结果：按触发来源区分（应用内按钮 / 红果内悬浮按钮） -->
     <string name="report_ok_app">应用内反馈已提交云端 ✓</string>

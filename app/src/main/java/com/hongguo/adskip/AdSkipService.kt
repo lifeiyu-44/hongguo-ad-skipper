@@ -178,6 +178,27 @@ class AdSkipService : AccessibilityService() {
             return svc.onFeedbackTapped(FeedbackSource.IN_APP)
         }
 
+        /** 反馈输入页「提交」：用户描述并入报告正文后走原有上传链路 */
+        fun submitPendingFeedback(note: String): Boolean {
+            val svc = instance ?: return false
+            svc.mainHandler.post { svc.submitPendingInternal(note) }
+            return true
+        }
+
+        /** 反馈输入页「取消」：丢弃暂存截图，放弃本次反馈 */
+        fun discardPendingFeedback() {
+            val svc = instance ?: return
+            svc.mainHandler.post {
+                if (svc.pendingActive) {
+                    svc.clearPending()
+                    svc.appendLog("已取消本次反馈（描述输入页被关闭）")
+                }
+            }
+        }
+
+        /** 反馈输入页启动时自检：pending 已被超时清理则不再显示输入页 */
+        fun hasPendingFeedback(): Boolean = instance?.pendingActive == true
+
         fun clearLogs() {
             logs.value = emptyList()
         }
@@ -213,8 +234,12 @@ class AdSkipService : AccessibilityService() {
     private var offlineLogged = false      // 断网提示只记一次，避免日志刷屏
     private var lastScan: ScanResult? = null          // 最近一轮扫描结果（反馈用）
     private var lastForegroundPackage: String? = null // 最近一次前台包名（反馈用）
-    private var feedbackBusy = false                  // 一键反馈进行中保护
+    private var feedbackBusy = false                  // 一键反馈截图进行中保护
     private var lastReportAt = 0L                     // 上次反馈时间（冷却用，防误触连点）
+    private var pendingActive = false                 // 已截图、等待用户填写描述中（防重入）
+    private var pendingShot: Bitmap? = null           // 等待描述期间暂存的反馈截图
+    private var pendingScan: ScanResult? = null       // 弹框前缓存的识别快照（提交时红果已转后台，届时读不到）
+    private var pendingScreenTexts: List<String> = emptyList() // 弹框前缓存的屏幕可见文字（同上）
     private var lastProbeNoticePkg: String? = null    // 同类广告样式提示去重（防日志刷屏）
     private var emptySinceAt = 0L                     // 屏幕读不到任何文字的起始时间（画面型广告检测）
     private var lastEmptySeenAt = 0L                  // 最近一次见到"空屏"的时间（闪断宽限用）
@@ -1102,11 +1127,11 @@ class AdSkipService : AccessibilityService() {
 
     private var feedbackSource = FeedbackSource.OVERLAY
 
-    /** 悬浮按钮轻点回调：抓取当前页面截图 + 诊断信息，生成反馈并提交 */
+    /** 悬浮按钮轻点回调：抓取当前页面截图 → 弹出描述输入页 → 合并提交 */
     fun onFeedbackTapped(source: FeedbackSource = FeedbackSource.OVERLAY): Boolean {
         val now = SystemClock.elapsedRealtime()
-        // 冷却 8 秒 + 进行中保护：防止误触导致反复提交、反复弹窗
-        if (feedbackBusy || now - lastReportAt < 8000L) return false
+        // 冷却 8 秒 + 进行中保护（截图抓取中/等描述中都不允许再触发）：防误触反复弹窗
+        if (feedbackBusy || pendingActive || now - lastReportAt < 8000L) return false
         lastReportAt = now
         feedbackBusy = true
         feedbackSource = source
@@ -1117,7 +1142,7 @@ class AdSkipService : AccessibilityService() {
     private fun captureReport() {
         FeedbackOverlay.setAlpha(0f)
         appendLog("收到一键反馈，正在抓取当前页面…")
-        // 兜底：无论截图回调是否返回，6 秒后解除占用并恢复按钮
+        // 兜底：截图回调迟迟不返回则放弃本次（晚到的回调会被 onShotReady 忽略）
         mainHandler.postDelayed({
             if (feedbackBusy) {
                 feedbackBusy = false
@@ -1146,18 +1171,18 @@ class AdSkipService : AccessibilityService() {
                                     } catch (_: Exception) {
                                     }
                                 }
-                                finishReport(soft)
+                                onShotReady(soft)
                             }
 
                             override fun onFailure(errorCode: Int) {
-                                appendLog("截图失败（错误码 $errorCode），改为仅提交日志")
-                                finishReport(null)
+                                appendLog("截图失败（错误码 $errorCode），可填写文字描述反馈")
+                                onShotReady(null)
                             }
                         }
                     )
                 } catch (e: Exception) {
                     appendLog("截图异常：${e.message}")
-                    finishReport(null)
+                    onShotReady(null)
                 }
             } else {
                 // Android 11 以下：用 MediaProjection 常驻捕捉取最新一帧
@@ -1173,21 +1198,70 @@ class AdSkipService : AccessibilityService() {
                                     "屏幕截图已授权但取帧失败：${ScreenCapture.lastError ?: "未知原因"}（本次反馈不带截图）"
                             )
                         }
-                        finishReport(bmp)
+                        onShotReady(bmp)
                     }
                 }.start()
             }
         }, 200L)
     }
 
-    private fun finishReport(bmp: Bitmap?) {
-        FeedbackOverlay.setAlpha(1f)
+    /**
+     * 截图结果就绪（null=未授权/取帧失败，仍允许纯文字反馈）：
+     * 先固化识别快照与屏幕文字，再弹出描述输入页。
+     * 必须在弹框前缓存——用户打字期间红果已转后台，提交时再读节点树会拿不到目标 App 的窗口。
+     */
+    private fun onShotReady(bmp: Bitmap?) {
+        if (!feedbackBusy) return // 截图阶段已超时取消，忽略晚到的回调
         feedbackBusy = false
+        pendingScan = lastScan
+        pendingScreenTexts = dumpVisibleTexts(40)
+        pendingShot = bmp
+        pendingActive = true
+        FeedbackOverlay.setAlpha(1f)
+        // 兜底：输入页开着一直无人操作，5 分钟后自动放弃，防截图 Bitmap 常驻内存、状态悬挂
+        mainHandler.postDelayed({
+            if (pendingActive) {
+                clearPending()
+                appendLog("反馈描述长时间未提交，本次反馈已自动放弃")
+            }
+        }, 5 * 60 * 1000L)
+        try {
+            startActivity(
+                Intent(this, FeedbackInputActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (e: Exception) {
+            // 理论上到不了这里（无障碍服务有后台启动 Activity 豁免）：保住截图，按无描述直接提交
+            appendLog("无法打开描述输入页（${e.message}），按无描述直接提交")
+            submitPendingInternal("")
+        }
+    }
+
+    /** 输入页「提交」落地：描述并入正文，走原有生成/上传链路 */
+    private fun submitPendingInternal(note: String) {
+        if (!pendingActive) return
+        val bmp = pendingShot
+        val scan = pendingScan
+        val texts = pendingScreenTexts
+        clearPending()
+        val trimmed = note.trim()
+        appendLog(if (trimmed.isEmpty()) "提交反馈（未填写描述）" else "提交反馈，用户描述：$trimmed")
+        finishReport(bmp, trimmed, scan, texts)
+    }
+
+    private fun clearPending() {
+        pendingActive = false
+        pendingShot = null
+        pendingScan = null
+        pendingScreenTexts = emptyList()
+    }
+
+    private fun finishReport(bmp: Bitmap?, note: String, scanSnapshot: ScanResult?, screenTexts: List<String>) {
         try {
             val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
             val dir = File(getExternalFilesDir(null), "feedback").apply { mkdirs() }
             val txtFile = File(dir, "反馈_$ts.txt")
-            txtFile.writeText(buildReportText())
+            txtFile.writeText(buildReportText(note, scanSnapshot, screenTexts))
             var imgFile: File? = null
             if (bmp != null) {
                 val f = File(dir, "反馈_$ts.png")
@@ -1280,10 +1354,14 @@ class AdSkipService : AccessibilityService() {
         tryNext(candidates)
     }
 
-    /** 生成反馈文本：设备信息 + 识别快照 + 屏幕可见文字 + 最近日志 */
-    private fun buildReportText(): String {
+    /**
+     * 生成反馈文本：用户描述 + 设备信息 + 识别快照 + 屏幕可见文字 + 最近日志。
+     * 描述行放在最前面（标题后第一行），云端列表摘要取正文前 160 字，这样摘要能直接带出描述。
+     */
+    private fun buildReportText(note: String, scanSnapshot: ScanResult?, screenTexts: List<String>): String {
         val sb = StringBuilder()
         sb.appendLine("== 红果广告跳过 · 问题反馈 ==")
+        sb.appendLine("用户描述: ${if (note.isEmpty()) "（未填写）" else note}")
         sb.appendLine("来源: " + if (feedbackSource == FeedbackSource.IN_APP) "应用内按钮" else "红果内悬浮按钮")
         sb.appendLine("时间: " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date()))
         sb.appendLine("版本: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
@@ -1294,7 +1372,8 @@ class AdSkipService : AccessibilityService() {
         sb.appendLine("监测列表: ${Prefs.getTargetPackages(this).joinToString("、")}")
         sb.appendLine("画面兜底: ${if (Prefs.isVisualAdFallbackEnabled(this)) "开启" else "关闭"}")
         sb.appendLine("当前模式: $mode ｜ 本波尝试次数: $retryCount ｜ 累计跳过: ${skipCount.value}")
-        val s = lastScan
+        // 用弹框前缓存的快照：提交时红果多半已转后台，lastScan 可能已被清空/覆盖
+        val s = scanSnapshot
         if (s != null) {
             sb.appendLine(
                 "识别快照: 倒计时=${if (s.countdownSec >= 0) "${s.countdownSec}秒(${s.countdownText})" else "无"}" +
@@ -1314,8 +1393,7 @@ class AdSkipService : AccessibilityService() {
             sb.appendLine("识别快照: （尚未产生扫描数据）")
         }
         sb.appendLine("-- 屏幕可见文字（供分析识别特征）--")
-        val texts = dumpVisibleTexts(40)
-        if (texts.isEmpty()) sb.appendLine("（读不到任何文字节点）") else texts.forEach { sb.appendLine(it) }
+        if (screenTexts.isEmpty()) sb.appendLine("（读不到任何文字节点）") else screenTexts.forEach { sb.appendLine(it) }
         sb.appendLine("-- 最近运行日志 --")
         logs.value.takeLast(60).reversed().forEach { sb.appendLine(it) }
         return sb.toString()

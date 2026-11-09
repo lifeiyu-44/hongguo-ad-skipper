@@ -35,6 +35,16 @@
             </intent-filter>
         </activity>
 
+        <!-- 反馈描述输入页：对话框样式，从无障碍服务拉起（有后台启动豁免），填完即回原应用 -->
+        <activity
+            android:name=".FeedbackInputActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.App.Dialog"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".AdSkipService"
             android:exported="false"

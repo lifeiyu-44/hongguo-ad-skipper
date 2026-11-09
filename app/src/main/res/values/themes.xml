@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.App" parent="Theme.Material3.DayNight.NoActionBar" />
+
+    <!-- 反馈描述输入页：对话框样式（截屏后弹出，填完即回红果） -->
+    <style name="Theme.App.Dialog" parent="Theme.Material3.DayNight.Dialog">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="windowMinWidthMajor">92%</item>
+        <item name="windowMinWidthMinor">92%</item>
+    </style>
 </resources>
