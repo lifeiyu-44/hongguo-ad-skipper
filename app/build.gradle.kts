@@ -11,8 +11,8 @@ android {
         applicationId = "com.hongguo.adskip"
         minSdk = 24
         targetSdk = 34
-        versionCode = 55
-        versionName = "1.36.9"
+        versionCode = 56
+        versionName = "1.37.0"
     }
 
     buildTypes {

@@ -33,6 +33,9 @@ object Prefs {
     private const val KEY_LAST_NOTIFY_VER = "last_notify_ver"
     private const val KEY_FB_Y = "feedback_btn_y"
     private const val KEY_VISUAL_FALLBACK = "visual_ad_fallback"
+    private const val KEY_ADBLOCK = "adblock_enabled"
+    private const val KEY_ADBLOCK_COUNT = "adblock_blocked_count"
+    private const val KEY_ADBLOCK_CUSTOM = "adblock_custom_domains"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -120,6 +123,25 @@ object Prefs {
 
     fun setVisualAdFallbackEnabled(ctx: Context, v: Boolean) =
         sp(ctx).edit().putBoolean(KEY_VISUAL_FALLBACK, v).apply()
+
+    /** 广告请求拦截（本地 VPN / DNS 过滤）：默认关闭，需用户手动开启并授权系统 VPN */
+    fun isAdBlockEnabled(ctx: Context) = sp(ctx).getBoolean(KEY_ADBLOCK, false)
+
+    fun setAdBlockEnabled(ctx: Context, v: Boolean) =
+        sp(ctx).edit().putBoolean(KEY_ADBLOCK, v).apply()
+
+    /** 累计拦截次数（跨进程重启保留） */
+    fun getAdBlockBlockedCount(ctx: Context) = sp(ctx).getInt(KEY_ADBLOCK_COUNT, 0)
+
+    fun setAdBlockBlockedCount(ctx: Context, v: Int) =
+        sp(ctx).edit().putInt(KEY_ADBLOCK_COUNT, v.coerceAtLeast(0)).apply()
+
+    /** 自定义拦截域名（支持子域名后缀匹配） */
+    fun getCustomAdDomains(ctx: Context): Set<String> =
+        sp(ctx).getStringSet(KEY_ADBLOCK_CUSTOM, emptySet())?.toSet() ?: emptySet()
+
+    fun setCustomAdDomains(ctx: Context, v: Set<String>) =
+        sp(ctx).edit().putStringSet(KEY_ADBLOCK_CUSTOM, v).apply()
 
     /** 云端账号（可选）：登录后反馈自动关联邮箱；不登录完全不影响使用 */
     fun getAuthToken(ctx: Context): String =

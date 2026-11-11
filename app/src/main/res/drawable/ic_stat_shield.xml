@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 状态栏小图标：盾牌（纯白，系统会自动着色） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2L4,5.5v5.2c0,5.1 3.4,9.8 8,11.3c4.6,-1.5 8,-6.2 8,-11.3V5.5L12,2zM10.8,16.2l-3.4,-3.4l1.4,-1.4l2,2l4.4,-4.4l1.4,1.4L10.8,16.2z" />
+</vector>

@@ -10,6 +10,12 @@
     <!-- 屏幕捕捉（反馈截图）所需的前台服务 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 
+    <!-- 广告拦截：本地 VPN 前台服务（Android 14+ 要求声明 specialUse 类型） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
+    <!-- Android 13+ 通知权限：VPN 常驻通知 / 新版本提醒 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- 检测网络状态：断网时暂停自动跳过，避免误翻页 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
@@ -74,5 +80,19 @@
             android:name=".CaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <!-- 广告请求拦截：本地 VPN + DNS 过滤（只接管虚拟 DNS 地址，不改上网路径） -->
+        <service
+            android:name=".AdBlockVpnService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="dns_ad_filter_vpn" />
+        </service>
     </application>
 </manifest>

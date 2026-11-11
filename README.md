@@ -7,7 +7,7 @@
 ## 下载安装（安卓）
 
 - **直接下载 APK（始终指向最新版）**：[HongguoAdSkipper.apk](https://github.com/lifeiyu-44/hongguo-ad-skipper/releases/latest/download/HongguoAdSkipper.apk)
-- **版本页面**：[Releases](https://github.com/lifeiyu-44/hongguo-ad-skipper/releases)（当前 v1.15，新增一键反馈与局域网接收服务）
+- **版本页面**：[Releases](https://github.com/lifeiyu-44/hongguo-ad-skipper/releases)（当前 v1.37.0，新增广告请求拦截）
 
 手机/平板通用，支持 Android 7.0 及以上。下载后安装（提示未知来源时允许），再按下方「使用步骤」开启无障碍服务即可。
 
@@ -30,6 +30,20 @@
 
 ---
 
+## 广告请求拦截（网络层，可选）
+
+除了「看到广告再上滑」，设置里新增了 **「拦截广告请求」**：开启后由本地 VPN 在 DNS 层直接掐断广告 SDK 的服务器请求，广告拿不到数据就加载不出来，从源头上减少广告。
+
+- **开启方式**：主界面 → 设置 → 打开「拦截广告请求」→ 系统弹出 VPN 授权时点「确定」。
+- **只接管 DNS**：VPN 只把 DNS 查询接进本机过滤，视频、图片等正常流量完全不经过 VPN，不改上网路径、不经过任何第三方服务器。
+- **拦截范围**：内置红果/番茄系（巨量引擎）广告域名——`ad.zijieapi.com`、`ads*.zijieapi.com`、`ad.oceanengine.com`、`splash.click`、广告素材签名 `p3-ad-sign.byteimg.com`、第三方监测 `kuiniuca.com` 等，以及穿山甲和常见广告联盟域名；可在「拦截名单」里追加自己的域名（支持子域名后缀）。
+- **测试**：点「测试拦截」会验证「广告域名解析失败、内容域名正常」。
+- **注意**：这是域名级拦截，若红果某天把广告换到新域名，把新域名加到「拦截名单」即可；系统「私人 DNS」建议保持「自动/关闭」，否则部分查询可能绕过本地过滤。开启后建议重启一次红果。
+
+> 实测说明（2026-11，MuMu 模拟器 + 官方 7.4.1.32）：新装账号处于「新人免广告」状态，正常刷剧不下发广告；通过 App 自带的广告预览开关强制触发了真实广告请求，日志确认 `ad.zijieapi.com/api/ad/v1/recall_ads/banner/` 会被 TTNet 调度到 `ads3-normal-lq.zijieapi.com`。开启拦截后，该域名解析直接失败（App 日志出现 `UnknownHostException: Unable to resolve host "ads3-normal-lq.zijieapi.com"`），视频播放不受影响。开屏、激励视频、插屏、信息流、直播、章节末广告在 APK 里都由同一套广告 API/调度域名下发，因此同一份名单即可覆盖。
+
+---
+
 ## 工作原理
 
 1. 通过 **无障碍服务（AccessibilityService）** 轮询前台窗口，判断当前是否为红果短剧（包名 `com.phoenix.read`）。
@@ -46,6 +60,7 @@
 附加能力：
 
 - **零干扰**：播放时屏幕上不显示任何悬浮内容、边框或提示；识别与跳过全程在后台进行，过程记录在 App 的日志页。
+- **广告请求拦截**：可选的本地 DNS 过滤（设置里开启），在广告 SDK 请求广告服务器阶段直接拦截，与「上滑跳过」形成双保险。
 - **断网保护**：设备没有网络时自动暂停识别与上滑（避免把断网页面误判成广告），联网后自动恢复，日志中有记录。
 - **自动学习监测应用**：如果在其他 App 里发现同款倒计时文案，会自动把该包名加入监测列表。
 - **运行日志 + 累计跳过计数**，主界面可随时查看。

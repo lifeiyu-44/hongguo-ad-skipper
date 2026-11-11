@@ -3,6 +3,7 @@ package com.hongguo.adskip
 import android.content.Intent
 import android.os.Build
 import android.media.projection.MediaProjectionManager
+import android.net.VpnService
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,6 +16,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -22,11 +24,30 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.materialswitch.MaterialSwitch
 import kotlinx.coroutines.launch
+import java.net.InetAddress
 
 class MainActivity : AppCompatActivity() {
 
     // 重装/升级后「无障碍已开启但服务未生效」的自动重绑：每次打开界面最多尝试一次
     private var accessibilityFixTried = false
+
+    // 广告拦截开关：系统 VPN 授权弹窗回来后继续开启
+    private var switchAdBlock: MaterialSwitch? = null
+    private var adBlockStatus: TextView? = null
+    private var updatingAdBlockSwitch = false
+
+    private val vpnConsentLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK) {
+                Prefs.setAdBlockEnabled(this, true)
+                AdBlockVpnService.start(this)
+                verifyAdBlockStarted()
+            } else {
+                Prefs.setAdBlockEnabled(this, false)
+                setAdBlockSwitch(false)
+                Toast.makeText(this, R.string.adblock_consent_denied, Toast.LENGTH_LONG).show()
+            }
+        }
 
     // Android 11 以下的屏幕截图授权（MediaProjection，授权一次即可常驻）
     private val captureAuthLauncher =
@@ -143,6 +164,23 @@ class MainActivity : AppCompatActivity() {
         switchVisualFallback.isChecked = Prefs.isVisualAdFallbackEnabled(this)
         switchVisualFallback.setOnCheckedChangeListener { _, checked ->
             Prefs.setVisualAdFallbackEnabled(this, checked)
+        }
+
+        // ---- 广告请求拦截（本地 VPN + DNS 过滤）----
+        val switchAdBlockView = findViewById<MaterialSwitch>(R.id.switchAdBlock)
+        val adBlockStatusView = findViewById<TextView>(R.id.adBlockStatus)
+        switchAdBlock = switchAdBlockView
+        adBlockStatus = adBlockStatusView
+        updatingAdBlockSwitch = true
+        switchAdBlockView.isChecked = Prefs.isAdBlockEnabled(this)
+        updatingAdBlockSwitch = false
+        switchAdBlockView.setOnCheckedChangeListener { _, checked ->
+            if (updatingAdBlockSwitch) return@setOnCheckedChangeListener
+            if (checked) enableAdBlock() else disableAdBlock()
+        }
+        findViewById<Button>(R.id.btnAdBlockTest).setOnClickListener { testAdBlock() }
+        findViewById<Button>(R.id.btnAdBlockDomains).setOnClickListener {
+            showAdBlockDomainsDialog()
         }
 
         editFeedbackUrl.setText(Prefs.getFeedbackUrl(this))
@@ -444,6 +482,9 @@ class MainActivity : AppCompatActivity() {
                         logView.text = list.takeLast(14).reversed().joinToString("\n")
                     }
                 }
+                launch { AdBlockState.running.collect { renderAdBlockStatus() } }
+                launch { AdBlockState.blockedCount.collect { renderAdBlockStatus() } }
+                launch { AdBlockState.recent.collect { renderAdBlockStatus() } }
             }
         }
     }
@@ -453,6 +494,17 @@ class MainActivity : AppCompatActivity() {
         refreshTargetsText(findViewById(R.id.targetsText))
         refreshCaptureButton(findViewById(R.id.btnCaptureAuth))
         checkAccessibilityAlive()
+        // 广告拦截：从通知栏停止后同步开关；服务被系统回收则静默重启（已授权时）
+        updatingAdBlockSwitch = true
+        switchAdBlock?.isChecked = Prefs.isAdBlockEnabled(this)
+        updatingAdBlockSwitch = false
+        if (!AdBlockState.running.value) AdBlockState.load(this)
+        renderAdBlockStatus()
+        if (Prefs.isAdBlockEnabled(this) && !AdBlockState.running.value &&
+            VpnService.prepare(this) == null
+        ) {
+            AdBlockVpnService.start(this)
+        }
         // 静默检查更新：发现新版本时不再弹窗，只把按钮文案改为「发现新版本…（点此更新）」
         UpdateChecker.check(this, silent = true) { version ->
             findViewById<Button>(R.id.btnCheckUpdate).text =
@@ -577,5 +629,148 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             false
         }
+    }
+
+    // ------------------------------------------------------------ 广告请求拦截
+
+    private fun setAdBlockSwitch(on: Boolean) {
+        updatingAdBlockSwitch = true
+        switchAdBlock?.isChecked = on
+        updatingAdBlockSwitch = false
+    }
+
+    private fun renderAdBlockStatus() {
+        val tv = adBlockStatus ?: return
+        tv.text = when {
+            !Prefs.isAdBlockEnabled(this) || !AdBlockState.running.value ->
+                getString(R.string.adblock_status_off)
+            AdBlockState.recent.value.isEmpty() ->
+                getString(R.string.adblock_status_on_none)
+            else -> getString(
+                R.string.adblock_status_on_fmt,
+                AdBlockState.blockedCount.value,
+                AdBlockState.recent.value.first()
+            )
+        }
+    }
+
+    /** 打开开关：先申请系统 VPN 授权，授权通过后启动本地过滤服务 */
+    private fun enableAdBlock() {
+        val prep = try {
+            VpnService.prepare(this)
+        } catch (_: Exception) {
+            null
+        }
+        if (prep != null) {
+            try {
+                vpnConsentLauncher.launch(prep)
+            } catch (_: Exception) {
+                Prefs.setAdBlockEnabled(this, false)
+                setAdBlockSwitch(false)
+                Toast.makeText(this, R.string.adblock_start_fail, Toast.LENGTH_LONG).show()
+            }
+        } else {
+            Prefs.setAdBlockEnabled(this, true)
+            AdBlockVpnService.start(this)
+            AdBlockState.load(this)
+            renderAdBlockStatus()
+            verifyAdBlockStarted()
+        }
+    }
+
+    private fun disableAdBlock() {
+        Prefs.setAdBlockEnabled(this, false)
+        AdBlockVpnService.stop(this)
+        renderAdBlockStatus()
+    }
+
+    /** 启动后 3 秒自检：VPN 没建立成功（被其他 VPN 占用/系统拒绝）就把开关恢复 */
+    private fun verifyAdBlockStarted() {
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (!AdBlockState.running.value) {
+                Prefs.setAdBlockEnabled(this, false)
+                setAdBlockSwitch(false)
+                renderAdBlockStatus()
+                Toast.makeText(this, R.string.adblock_start_fail, Toast.LENGTH_LONG).show()
+            } else {
+                renderAdBlockStatus()
+            }
+        }, 3000)
+    }
+
+    /** 测试：广告域名应解析失败、内容域名应正常解析 */
+    private fun testAdBlock() {
+        if (!AdBlockState.running.value) {
+            Toast.makeText(this, R.string.adblock_test_not_running, Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, R.string.adblock_test_running, Toast.LENGTH_SHORT).show()
+        Thread {
+            val probe = "probe-${System.currentTimeMillis()}.ad.zijieapi.com"
+            val adBlocked = try {
+                val addrs = InetAddress.getAllByName(probe)
+                addrs.isEmpty() || addrs.all { it.isAnyLocalAddress }
+            } catch (_: Exception) {
+                true // NXDOMAIN 也说明拦截生效
+            }
+            val contentOk = try {
+                val addrs = InetAddress.getAllByName("api.fqnovel.com")
+                addrs.isNotEmpty() && addrs.none { it.isAnyLocalAddress }
+            } catch (_: Exception) {
+                false
+            }
+            runOnUiThread {
+                val msg = when {
+                    !adBlocked -> getString(R.string.adblock_test_fail, "广告域名仍可解析")
+                    !contentOk -> getString(R.string.adblock_test_content_fail)
+                    else -> getString(R.string.adblock_test_ok)
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
+        }.start()
+    }
+
+    /** 自定义拦截名单 + 清零统计 */
+    private fun showAdBlockDomainsDialog() {
+        val density = resources.displayMetrics.density
+        val et = EditText(this).apply {
+            setText(Prefs.getCustomAdDomains(this@MainActivity).sorted().joinToString("\n"))
+            hint = getString(R.string.adblock_domains_hint)
+            minLines = 4
+            maxLines = 10
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                (20 * density).toInt(),
+                (8 * density).toInt(),
+                (20 * density).toInt(),
+                0
+            )
+            addView(et)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.adblock_domains_title)
+            .setMessage(
+                getString(R.string.adblock_domains_builtin_fmt, AdDomains.BUILT_IN.size)
+            )
+            .setView(box)
+            .setPositiveButton(R.string.btn_save) { _, _ ->
+                val list = et.text.toString()
+                    .split('\n', ',', '，', ';', '；')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+                Prefs.setCustomAdDomains(this, list)
+                AdBlockVpnService.reloadCustomDomains(this)
+                Toast.makeText(this, R.string.toast_saved, Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton(R.string.adblock_reset_count) { _, _ ->
+                AdBlockState.reset(this)
+                renderAdBlockStatus()
+                Toast.makeText(this, R.string.adblock_count_reset_done, Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 }
